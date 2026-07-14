@@ -1,0 +1,440 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:db="http://www.mulesoft.org/schema/mule/db"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/db http://www.mulesoft.org/schema/mule/db/current/mule-db.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+  <configuration-properties file="config.yaml"
+      doc:name="Configuration Properties"
+      doc:description="Loads application properties from config.yaml for environment-specific values" />
+
+  <http:listener-config name="Listener-config" basePath="/api/v1"
+      doc:name="HTTP Listener Config"
+      doc:description="HTTP listener configuration on port 8091 with base path /api/v1">
+    <http:listener-connection host="0.0.0.0" port="8091" />
+  </http:listener-config>
+
+  <db:config name="Config"
+      doc:name="Oracle DB Config"
+      doc:description="Oracle database connection configuration for the account SAPI">
+    <db:oracle-connection host="${db.host}" instance="${db.instance}" password="${db.password}" user="${db.user}" />
+  </db:config>
+
+  <!-- ===================== INSERT ACCOUNT ===================== -->
+  <flow name="insert-account"
+      doc:name="insert-account"
+      doc:description="Inserts a new account record into Oracle DB via POST /api/v1/accounts">
+    <http:listener allowedMethods="POST" config-ref="Listener-config" path="/accounts"
+        doc:name="POST /accounts"
+        doc:description="Receives HTTP POST request with account data to insert">
+      <http:response statusCode="#[vars.httpStatus default 201]" />
+    </http:listener>
+
+    <logger level="INFO" message="#['[insert-account] Received POST /accounts request']"
+        doc:name="Log request"
+        doc:description="Logs the incoming insert account request" />
+
+    <db:insert config-ref="Config"
+        doc:name="Insert account"
+        doc:description="Inserts the new account record into the ACCOUNT table">
+      <db:sql><![CDATA[INSERT INTO ACCOUNT (
+    NAME,
+    PHONE,
+    WEBSITE,
+    INDUSTRY,
+    NUMBER_OF_EMPLOYEES,
+    BILLING_STREET,
+    BILLING_CITY,
+    BILLING_STATE,
+    BILLING_POSTAL_CODE,
+    BILLING_COUNTRY
+) VALUES (
+    :name,
+    :phone,
+    :website,
+    :industry,
+    :numberOfEmployees,
+    :billingStreet,
+    :billingCity,
+    :billingState,
+    :billingPostalCode,
+    :billingCountry
+)]]></db:sql>
+      <db:input-parameters><![CDATA[#[%dw 2.0
+output json
+---
+{
+  name: payload.Account.Name,
+  phone: payload.Account.Phone,
+  website: payload.Account.Website,
+  industry: payload.Account.Industry,
+  numberOfEmployees: payload.Account.NumberOfEmployees,
+  billingStreet: payload.Account.BillingAddress.Street,
+  billingCity: payload.Account.BillingAddress.City,
+  billingState: payload.Account.BillingAddress.State,
+  billingPostalCode: payload.Account.BillingAddress.PostalCode,
+  billingCountry: payload.Account.BillingAddress.Country
+}]]]></db:input-parameters>
+    </db:insert>
+
+    <ee:transform
+        doc:name="Build insert response"
+        doc:description="Returns a 201 Created response confirming account insertion">
+      <ee:message>
+        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+  "status": 201,
+  "message": "Account created successfully"
+}]]></ee:set-payload>
+      </ee:message>
+    </ee:transform>
+
+    <error-handler>
+      <on-error-continue type="ANY"
+          doc:name="On any error"
+          doc:description="Catches all errors during account insertion and returns a 500 response">
+        <logger level="ERROR" message="#['[insert-account] Error: ' ++ (error.description default 'unknown error')]"
+            doc:name="Log error"
+            doc:description="Logs the error details without sensitive data" />
+        <ee:transform
+            doc:name="500 response"
+            doc:description="Returns a 500 Internal Server Error response">
+          <ee:message>
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+  "status": 500,
+  "message": "An error occurred while creating the account"
+}]]></ee:set-payload>
+          </ee:message>
+          <ee:variables>
+            <ee:set-variable variableName="httpStatus"><![CDATA[500]]></ee:set-variable>
+          </ee:variables>
+        </ee:transform>
+      </on-error-continue>
+    </error-handler>
+  </flow>
+
+  <!-- ===================== UPDATE ACCOUNT ===================== -->
+  <flow name="update-account"
+      doc:name="update-account"
+      doc:description="Updates an existing account record in Oracle DB via PUT /api/v1/accounts/{id}">
+    <http:listener allowedMethods="PUT" config-ref="Listener-config" path="/accounts/{id}"
+        doc:name="PUT /accounts/{id}"
+        doc:description="Receives HTTP PUT request with updated account data for the given ID">
+      <http:response statusCode="#[vars.httpStatus default 200]" />
+    </http:listener>
+
+    <logger level="INFO" message="#['[update-account] Received PUT /accounts/' ++ (attributes.uriParams.id default 'unknown')]"
+        doc:name="Log request"
+        doc:description="Logs the incoming update account request" />
+
+    <db:update config-ref="Config"
+        doc:name="Update account"
+        doc:description="Updates the account record matching the given ID in the ACCOUNT table">
+      <db:sql><![CDATA[UPDATE ACCOUNT SET
+    NAME = :name,
+    PHONE = :phone,
+    WEBSITE = :website,
+    INDUSTRY = :industry,
+    NUMBER_OF_EMPLOYEES = :numberOfEmployees,
+    BILLING_STREET = :billingStreet,
+    BILLING_CITY = :billingCity,
+    BILLING_STATE = :billingState,
+    BILLING_POSTAL_CODE = :billingPostalCode,
+    BILLING_COUNTRY = :billingCountry
+WHERE ACCOUNT_ID = :id]]></db:sql>
+      <db:input-parameters><![CDATA[#[%dw 2.0
+output json
+---
+{
+  id: attributes.uriParams.id,
+  name: payload.Account.Name,
+  phone: payload.Account.Phone,
+  website: payload.Account.Website,
+  industry: payload.Account.Industry,
+  numberOfEmployees: payload.Account.NumberOfEmployees,
+  billingStreet: payload.Account.BillingAddress.Street,
+  billingCity: payload.Account.BillingAddress.City,
+  billingState: payload.Account.BillingAddress.State,
+  billingPostalCode: payload.Account.BillingAddress.PostalCode,
+  billingCountry: payload.Account.BillingAddress.Country
+}]]]></db:input-parameters>
+    </db:update>
+
+    <ee:transform
+        doc:name="Build update response"
+        doc:description="Returns a 200 OK response confirming account update">
+      <ee:message>
+        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+  "status": 200,
+  "message": "Account updated successfully"
+}]]></ee:set-payload>
+      </ee:message>
+    </ee:transform>
+
+    <error-handler>
+      <on-error-continue type="ANY"
+          doc:name="On any error"
+          doc:description="Catches all errors during account update and returns a 500 response">
+        <logger level="ERROR" message="#['[update-account] Error: ' ++ (error.description default 'unknown error')]"
+            doc:name="Log error"
+            doc:description="Logs the error details without sensitive data" />
+        <ee:transform
+            doc:name="500 response"
+            doc:description="Returns a 500 Internal Server Error response">
+          <ee:message>
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+  "status": 500,
+  "message": "An error occurred while updating the account"
+}]]></ee:set-payload>
+          </ee:message>
+          <ee:variables>
+            <ee:set-variable variableName="httpStatus"><![CDATA[500]]></ee:set-variable>
+          </ee:variables>
+        </ee:transform>
+      </on-error-continue>
+    </error-handler>
+  </flow>
+
+  <!-- ===================== READ ACCOUNT ===================== -->
+  <flow name="read-account"
+      doc:name="read-account"
+      doc:description="Retrieves a single account record from Oracle DB via GET /api/v1/accounts/{id}">
+    <http:listener allowedMethods="GET" config-ref="Listener-config" path="/accounts/{id}"
+        doc:name="GET /accounts/{id}"
+        doc:description="Receives HTTP GET request to retrieve an account by its ID">
+      <http:response statusCode="#[vars.httpStatus default 200]" />
+    </http:listener>
+
+    <logger level="INFO" message="#['[read-account] Received GET /accounts/' ++ (attributes.uriParams.id default 'unknown')]"
+        doc:name="Log request"
+        doc:description="Logs the incoming read account request" />
+
+    <db:select config-ref="Config"
+        doc:name="Select account"
+        doc:description="Queries the ACCOUNT table for the record matching the given ID">
+      <db:sql><![CDATA[SELECT
+    ACCOUNT_ID,
+    NAME,
+    PHONE,
+    WEBSITE,
+    INDUSTRY,
+    NUMBER_OF_EMPLOYEES,
+    BILLING_STREET,
+    BILLING_CITY,
+    BILLING_STATE,
+    BILLING_POSTAL_CODE,
+    BILLING_COUNTRY
+FROM ACCOUNT
+WHERE ACCOUNT_ID = :id]]></db:sql>
+      <db:input-parameters><![CDATA[#[{ id: attributes.uriParams.id }]]]></db:input-parameters>
+    </db:select>
+
+    <choice
+        doc:name="Account found?"
+        doc:description="Routes processing based on whether an account was returned from the database">
+      <when expression="#[!isEmpty(payload)]"
+          doc:name="Account exists"
+          doc:description="Proceeds when at least one account record was returned">
+        <ee:transform
+            doc:name="Map account to JSON"
+            doc:description="Maps the first DB result row to a structured Account JSON response">
+          <ee:message>
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+  accountId: payload[0].ACCOUNT_ID,
+  name: payload[0].NAME,
+  phone: payload[0].PHONE,
+  website: payload[0].WEBSITE,
+  industry: payload[0].INDUSTRY,
+  numberOfEmployees: payload[0].NUMBER_OF_EMPLOYEES,
+  billingAddress: {
+    street: payload[0].BILLING_STREET,
+    city: payload[0].BILLING_CITY,
+    state: payload[0].BILLING_STATE,
+    postalCode: payload[0].BILLING_POSTAL_CODE,
+    country: payload[0].BILLING_COUNTRY
+  }
+}]]></ee:set-payload>
+          </ee:message>
+        </ee:transform>
+      </when>
+      <otherwise
+          doc:name="Account not found"
+          doc:description="Handles the case when no account matches the given ID">
+        <raise-error type="APP:NOT_FOUND" description="No account found with the provided ID"
+            doc:name="Raise NOT_FOUND"
+            doc:description="Raises an APP:NOT_FOUND error to trigger the 404 error handler" />
+      </otherwise>
+    </choice>
+
+    <error-handler>
+      <on-error-continue type="APP:NOT_FOUND"
+          doc:name="On account not found"
+          doc:description="Handles APP:NOT_FOUND errors and returns a 404 response">
+        <logger level="WARN" message="#['[read-account] Account not found for ID: ' ++ (attributes.uriParams.id default 'unknown')]"
+            doc:name="Log not found"
+            doc:description="Logs a warning when the requested account does not exist" />
+        <ee:transform
+            doc:name="404 response"
+            doc:description="Returns a 404 Not Found response when the account does not exist">
+          <ee:message>
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+  "status": 404,
+  "message": "Account not found with the provided ID"
+}]]></ee:set-payload>
+          </ee:message>
+          <ee:variables>
+            <ee:set-variable variableName="httpStatus"><![CDATA[404]]></ee:set-variable>
+          </ee:variables>
+        </ee:transform>
+      </on-error-continue>
+      <on-error-continue type="ANY"
+          doc:name="On any error"
+          doc:description="Catches all other errors during account retrieval and returns a 500 response">
+        <logger level="ERROR" message="#['[read-account] Error: ' ++ (error.description default 'unknown error')]"
+            doc:name="Log error"
+            doc:description="Logs the error details without sensitive data" />
+        <ee:transform
+            doc:name="500 response"
+            doc:description="Returns a 500 Internal Server Error response">
+          <ee:message>
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+  "status": 500,
+  "message": "An error occurred while retrieving the account"
+}]]></ee:set-payload>
+          </ee:message>
+          <ee:variables>
+            <ee:set-variable variableName="httpStatus"><![CDATA[500]]></ee:set-variable>
+          </ee:variables>
+        </ee:transform>
+      </on-error-continue>
+    </error-handler>
+  </flow>
+
+  <!-- ===================== DELETE ACCOUNT ===================== -->
+  <flow name="delete-account"
+      doc:name="delete-account"
+      doc:description="Deletes an account record from Oracle DB via DELETE /api/v1/accounts/{id}">
+    <http:listener allowedMethods="DELETE" config-ref="Listener-config" path="/accounts/{id}"
+        doc:name="DELETE /accounts/{id}"
+        doc:description="Receives HTTP DELETE request to remove an account by its ID">
+      <http:response statusCode="#[vars.httpStatus default 200]" />
+    </http:listener>
+
+    <logger level="INFO" message="#['[delete-account] Received DELETE /accounts/' ++ (attributes.uriParams.id default 'unknown')]"
+        doc:name="Log request"
+        doc:description="Logs the incoming delete account request" />
+
+    <db:delete config-ref="Config"
+        doc:name="Delete account"
+        doc:description="Deletes the account record matching the given ID from the ACCOUNT table">
+      <db:sql><![CDATA[DELETE FROM ACCOUNT WHERE ACCOUNT_ID = :id]]></db:sql>
+      <db:input-parameters><![CDATA[#[{ id: attributes.uriParams.id }]]]></db:input-parameters>
+    </db:delete>
+
+    <choice
+        doc:name="Account deleted?"
+        doc:description="Checks whether any rows were affected by the delete operation">
+      <when expression="#[payload > 0]"
+          doc:name="Rows affected"
+          doc:description="Account was found and deleted successfully">
+        <ee:transform
+            doc:name="Build delete response"
+            doc:description="Returns a 200 OK response confirming the account was deleted">
+          <ee:message>
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+  "status": 200,
+  "message": "Account deleted successfully"
+}]]></ee:set-payload>
+          </ee:message>
+        </ee:transform>
+      </when>
+      <otherwise
+          doc:name="Account not found"
+          doc:description="No rows were affected — account with the given ID does not exist">
+        <raise-error type="APP:NOT_FOUND" description="No account found with the provided ID"
+            doc:name="Raise NOT_FOUND"
+            doc:description="Raises an APP:NOT_FOUND error when no account matched the given ID" />
+      </otherwise>
+    </choice>
+
+    <error-handler>
+      <on-error-continue type="APP:NOT_FOUND"
+          doc:name="On account not found"
+          doc:description="Handles APP:NOT_FOUND errors and returns a 404 response">
+        <logger level="WARN" message="#['[delete-account] Account not found for ID: ' ++ (attributes.uriParams.id default 'unknown')]"
+            doc:name="Log not found"
+            doc:description="Logs a warning when the account to delete does not exist" />
+        <ee:transform
+            doc:name="404 response"
+            doc:description="Returns a 404 Not Found response when no account matched the given ID">
+          <ee:message>
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+  "status": 404,
+  "message": "Account not found with the provided ID"
+}]]></ee:set-payload>
+          </ee:message>
+          <ee:variables>
+            <ee:set-variable variableName="httpStatus"><![CDATA[404]]></ee:set-variable>
+          </ee:variables>
+        </ee:transform>
+      </on-error-continue>
+      <on-error-continue type="ANY"
+          doc:name="On any error"
+          doc:description="Catches all other errors during account deletion and returns a 500 response">
+        <logger level="ERROR" message="#['[delete-account] Error: ' ++ (error.description default 'unknown error')]"
+            doc:name="Log error"
+            doc:description="Logs the error details without sensitive data" />
+        <ee:transform
+            doc:name="500 response"
+            doc:description="Returns a 500 Internal Server Error response">
+          <ee:message>
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+  "status": 500,
+  "message": "An error occurred while deleting the account"
+}]]></ee:set-payload>
+          </ee:message>
+          <ee:variables>
+            <ee:set-variable variableName="httpStatus"><![CDATA[500]]></ee:set-variable>
+          </ee:variables>
+        </ee:transform>
+      </on-error-continue>
+    </error-handler>
+  </flow>
+
+</mule>

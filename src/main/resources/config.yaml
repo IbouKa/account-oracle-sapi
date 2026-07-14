@@ -1,0 +1,6 @@
+db:
+  host: "localhost"
+  instance: "xe"
+  user: "system"
+  password: "passer"
+  port: "1521"
